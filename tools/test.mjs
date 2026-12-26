@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { Engine, WAVE, CLOCK, cardClock, cutoff, defaults } from '../docs/js/engine.js';
 import { analyse, compute, readVoice, squeeze, wavFile, HARMS } from '../docs/js/voice.js';
 import { makeVoices, makeSong } from '../docs/js/factory.js';
+import { Take, pack, unpack } from '../docs/js/project.js';
 const SR = 48000, ok = m => console.log('ok  ' + m);
 
 // Clock: C is exact, every other note is within two cents (1024 speeds an octave).
@@ -23,6 +24,16 @@ for (const x of v) { assert.equal(x.wave.length, WAVE); assert(Math.max(...x.wav
 const h = analyse(v[0].wave); let err = 0; h.forEach((x, i) => err = Math.max(err, Math.abs(x - v[0].harm[i]))); assert(err < 0.03); ok('taking a voice apart finds the harmonics it was made of');
 assert.deepEqual(readVoice(v[0].wave.buffer.slice(0), 'A.VCD').wave, v[0].wave); assert.equal(readVoice(new ArrayBuffer(50), 'a.wav'), null);
 const sq = squeeze(Float32Array.from({ length: 96000 }, (_, i) => Math.sin(i / 10)), SR); assert(sq.base >= 9000 && Math.max(...sq.wave) >= 120); ok('files open');
+
+const box = { voices: v, song: makeSong(), sel: 3, master: 0.5 }, back = unpack(pack(box));
+assert.deepEqual(back.song, box.song); assert.deepEqual(back.voices[7].wave, v[7].wave); assert.deepEqual(back.voices.map(x => x.p), v.map(x => x.p)); assert.equal(back.sel, 3);
+const bad = JSON.parse(pack(box)); bad.voices[0].p.sweep = 'x'; bad.voices[0].p.filter = 1e9; bad.song.cards[2] = 99; bad.song.pats[0][0][0] = { n: 1e6 }; bad.song.chain = [];
+const fixed = unpack(JSON.stringify(bad)); assert.equal(fixed.voices[0].p.sweep, 2); assert.equal(fixed.voices[0].p.filter, 255); assert.equal(fixed.song.cards[2], 11); assert.deepEqual(fixed.song.pats[0][0][0], { n: 96, l: 1, v: 0.9 });
+assert.throws(() => unpack('{"a":1}')); assert.throws(() => unpack('null')); ok('a project comes back the same, and a broken one is repaired or refused');
+
+const hear = (sound, noise) => { const t = new Take(SR); let i = 0; for (; i < SR * 6; i += 128) { const b = Float32Array.from({ length: 128 }, (_, j) => (Math.random() * 2 - 1) * noise + sound((i + j) / SR - 1)); if (t.add(b)) return { t, at: i / SR, n: t.data().length / SR }; } return null; };
+const knock = hear(t => t > 0 ? 0.6 * Math.sin(t * 2000) * Math.exp(-t * 20) : 0, 0.002), hum = hear(t => t > 0 ? 0.4 * Math.sin(t * 1500) : 0, 0.002);
+assert(knock.n > 0.1 && knock.n < 0.5); assert(Math.abs(hum.n - 1.8) < 0.02); assert.equal(hear(() => 0, 0.01), null); assert(squeeze(knock.t.data(), SR).base > 9000); ok('the recorder waits, keeps the start, and stops by itself');
 
 for (const [i, x] of v.entries()) {
   const e = new Engine(SR); v.forEach((y, j) => e.setVoice(j, y.wave, y.p)); e.noteOn(i, 60); const [a] = run(e, 0.8); e.silence(); const [b] = run(e, 5);

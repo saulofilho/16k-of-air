@@ -1,6 +1,7 @@
 import { Screen, W, H, INK } from './screen.js';
 import { Engine, SEGS, SEG, CARDS, STEPS, WAVE, defaults, cutoff, cardClock, CLOCK } from './engine.js';
 import { HARMS, analyse, blank, compute, readVoice, squeeze, wavFile } from './voice.js';
+import { Take, pack, unpack } from './project.js';
 import { makeSong, makeVoices, emptyPattern } from './factory.js';
 
 const S = new Screen(document.getElementById('screen')), KEY = '16k-of-air:1', MAXV = 24;
@@ -13,19 +14,12 @@ const ui = { harm: 0, seg: 0, all: false, oct: 0, tilt: 0.62, mark: 0, chain: 0,
 let live = { step: -1, pos: 0, playing: false, cards: Array.from({ length: CARDS }, () => [-1, 0, 0]) };
 const say = (m, s = 3) => { ui.msg = m; ui.until = performance.now() + s * 1000; };
 
-const b64 = a => { let s = ''; const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
-const un64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const packHarm = h => b64(Uint8Array.from(h, x => Math.round(Math.sqrt(x) * 255)));
 function factory() { voices = makeVoices(); song = makeSong(); sel = 0; card = 5; ui.master = 0.8; }
-try {
-  const d = JSON.parse(localStorage.getItem(KEY));
-  voices = d.voices.map(v => ({ name: v.name, p: { ...defaults(), ...v.p }, wave: new Int8Array(un64(v.wave).buffer), harm: v.harm ? Float32Array.from(un64(v.harm), x => (x / 255) ** 2) : null, rev: 0 }));
-  if (voices.some(v => v.wave.length !== WAVE) || d.song.pats.length !== 8) throw 0;
-  song = d.song; ui.master = d.master; sel = Math.min(d.sel, voices.length - 1); card = song.cards.indexOf(sel); if (card < 0) card = 0;
-} catch { factory(); }
+const take = d => { ({ voices, song, sel } = d); ui.master = d.master; card = Math.max(0, song.cards.indexOf(sel)); };
+try { take(unpack(localStorage.getItem(KEY))); } catch { factory(); }
 let saving;
 const save = () => { clearTimeout(saving); saving = setTimeout(() => {
-  try { localStorage.setItem(KEY, JSON.stringify({ voices: voices.map(v => ({ name: v.name, p: v.p, wave: b64(v.wave), harm: v.harm && packHarm(v.harm) })), song, sel, master: ui.master })); } catch { say('THE BROWSER DID NOT LET ME SAVE'); }
+  try { localStorage.setItem(KEY, pack({ voices, song, sel, master: ui.master })); } catch { say('THE BROWSER DID NOT LET ME SAVE'); }
 }, 700); };
 
 // ---- undo: a voice as it was before each stroke, or the song
@@ -60,6 +54,10 @@ const params = () => { post({ t: 'p', i: sel, p: voices[sel].p }); save(); };
 // ---- files
 async function open(files) {
   for (const f of files) {
+    if (/\.(16k|json)$/i.test(f.name)) {
+      try { const d = unpack(await f.text()); await play(false); take(d); past.length = 0; ui.chain = 0; pushAll(); save(); say('PROJECT OPENED'); } catch { say('THIS IS NOT A 16K OF AIR PROJECT'); }
+      continue;
+    }
     if (voices.length >= MAXV) { say('ALL 24 PLACES ARE TAKEN. DELETE ONE FIRST'); break; }
     try {
       const buf = await f.arrayBuffer(); let v = readVoice(buf, f.name);
@@ -77,6 +75,37 @@ const picker = document.getElementById('file'); picker.onchange = () => { open([
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { page = 0; open([...e.dataTransfer.files]); } });
 const give = (data, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 9000); };
 const plain = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+// ---- the microphone
+let mic = null;
+async function record() {
+  if (voices.length >= MAXV) return say('ALL 24 PLACES ARE TAKEN. DELETE ONE FIRST');
+  if (live.playing) play(false);
+  await wake(); const me = mic = { take: new Take(ctx.sampleRate), ready: false };
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    if (mic !== me) { stream.getTracks().forEach(t => t.stop()); return; }
+    const src = ctx.createMediaStreamSource(stream), ear = new AudioWorkletNode(ctx, 'ear'), mute = ctx.createGain(); mute.gain.value = 0;
+    src.connect(ear); ear.connect(mute); mute.connect(ctx.destination); me.ready = true;
+    me.stop = () => { ear.port.onmessage = null; src.disconnect(); ear.disconnect(); mute.disconnect(); stream.getTracks().forEach(t => t.stop()); if (mic === me) mic = null; };
+    ear.port.onmessage = ({ data }) => {
+      if (!me.take.add(data)) return; me.stop();
+      try {
+        const s = squeeze(me.take.data(), ctx.sampleRate); let n = 1; while (voices.some(v => v.name === 'TAKE ' + n)) n++;
+        voices.push({ name: 'TAKE ' + n, wave: s.wave, harm: null, rev: 0, p: { ...defaults(), mode: 'sample', base: s.base, loop: false, attack: 0, filter: 120 } });
+        sel = voices.length - 1; pushVoice(sel); save(); say('GOT IT. PLAY IT WITH THE KEYS', 5);
+      } catch { say('THAT WAS TOO QUIET. TRY AGAIN'); }
+    };
+  } catch { if (mic === me) mic = null; say('NO MICROPHONE, OR IT WAS NOT ALLOWED', 5); }
+}
+const endMic = () => { mic?.stop?.(); mic = null; };
+function micBox() {
+  S.zone(0, 0, W, H, () => {}); const x = 160, y = 110, w = 320, h = 112, t = mic.take; S.rect(x - 4, y - 4, w + 8, h + 8, 0); S.rect(x, y, w, h, 1); S.frame(x, y, w, h, 4);
+  S.text(!mic.ready ? 'WAITING FOR THE MICROPHONE' : t.on ? 'RECORDING' : t.heard < t.sr * 0.3 ? 'LISTENING TO THE ROOM' : 'NOW MAKE A SOUND', x + 16, y + 16, t.on ? 5 : 4);
+  S.text('IT STARTS AND STOPS BY ITSELF. UP TO 1.8 SECONDS', x + 16, y + 32, 3);
+  S.rect(x + 16, y + 50, w - 32, 10, 0); S.rect(x + 16, y + 50, (w - 32) * Math.min(1, Math.sqrt(t.peak)), 10, t.on ? 5 : 3);
+  S.rect(x + 16, y + 64, (w - 32) * Math.min(1, t.length / (t.sr * 1.8)), 3, 4);
+  S.button('CANCEL', x + 16, y + 82, 80, endMic);
+}
 function exportSong() {
   say('WRITING THE SONG...', 20);
   setTimeout(() => {
@@ -147,16 +176,19 @@ function voicesPage() {
     S.button('PUT', 588, y + 3, 36, () => { keep('song'); song.cards[i] = sel; card = i; pushSong(); save(); say(`${voices[sel].name} IS NOW IN CARD ${i + 1}`); }, { off: c === sel, h: 14, hint: `PUT ${voices[sel].name} IN CARD ${i + 1}` });
   });
   const y = 242, inUse = song.cards.includes(sel);
-  S.button('OPEN A SOUND', 404, y, 109, () => picker.click(), { hint: 'WAV, MP3, OGG, .VC OR .VCD. OR DROP FILES ANYWHERE' });
-  S.button('SAVE .VCD', 519, y, 109, () => give(voices[sel].wave, plain(voices[sel].name) + '.vcd'), { hint: 'THE 16,384 BYTES OF THIS VOICE' });
-  S.button('BLANK VOICE', 404, y + 20, 109, () => { if (voices.length >= MAXV) return say('ALL 24 PLACES ARE TAKEN'); voices.push(blank()); sel = voices.length - 1; voices[sel].harm = new Float32Array(HARMS * SEGS); pushVoice(sel); save(); page = 1; }, { hint: 'START FROM SILENCE AND DRAW' });
-  S.button('COPY VOICE', 519, y + 20, 109, () => { if (voices.length >= MAXV) return say('ALL 24 PLACES ARE TAKEN'); const v = voices[sel]; voices.push({ name: v.name.slice(0, 12) + ' 2', wave: v.wave.slice(), harm: v.harm?.slice() ?? null, p: { ...v.p }, rev: 0 }); sel = voices.length - 1; pushVoice(sel); save(); });
-  S.button('RENAME', 404, y + 40, 109, () => { const n = prompt('Name', voices[sel].name); if (n?.trim()) { voices[sel].name = n.toUpperCase().slice(0, 14); save(); } });
-  S.button('DELETE', 519, y + 40, 109, () => {
+  const L = 404, R = 519, bw = 109, full = () => voices.length >= MAXV && (say('ALL 24 PLACES ARE TAKEN. DELETE ONE FIRST'), true);
+  S.button('OPEN A FILE', L, y, bw, () => picker.click(), { hint: 'A SOUND, .VC, .VCD OR A .16K PROJECT. OR DROP IT ANYWHERE' });
+  S.button('RECORD', R, y, bw, record, { hint: 'SAMPLE SOMETHING WITH THE MICROPHONE' });
+  S.button('SAVE VOICE', L, y + 20, bw, () => give(voices[sel].wave, plain(voices[sel].name) + '.vcd'), { hint: 'THE 16,384 BYTES OF THIS VOICE, AS .VCD' });
+  S.button('SAVE PROJECT', R, y + 20, bw, () => give(pack({ voices, song, sel, master: ui.master }), 'my-song.16k'), { hint: 'EVERY VOICE AND THE SONG IN ONE FILE' });
+  S.button('BLANK VOICE', L, y + 40, bw, () => { if (full()) return; voices.push(blank()); sel = voices.length - 1; voices[sel].harm = new Float32Array(HARMS * SEGS); pushVoice(sel); save(); page = 1; }, { hint: 'START FROM SILENCE AND DRAW' });
+  S.button('COPY VOICE', R, y + 40, bw, () => { if (full()) return; const v = voices[sel]; voices.push({ name: v.name.slice(0, 12) + ' 2', wave: v.wave.slice(), harm: v.harm?.slice() ?? null, p: { ...v.p }, rev: 0 }); sel = voices.length - 1; pushVoice(sel); save(); });
+  S.button('RENAME', L, y + 60, bw, () => { const n = prompt('Name', voices[sel].name); if (n?.trim()) { voices[sel].name = n.toUpperCase().slice(0, 14); save(); } });
+  S.button('DELETE', R, y + 60, bw, () => {
     voices.splice(sel, 1); past.length = 0; song.cards = song.cards.map(c => c > sel ? c - 1 : c); sel = Math.min(sel, voices.length - 1); live.playing && play(false); pushAll(); save();
   }, { off: inUse || voices.length < 2, hint: 'CANNOT BE UNDONE' });
-  S.button('USE A MIDI KEYBOARD', 404, y + 60, 224, midi, { hint: 'THE BROWSER WILL ASK FIRST' });
-  S.button(ui.reset > performance.now() ? 'SURE? PRESS AGAIN' : 'BACK TO THE START', 404, y + 80, 224, () => { if (ui.reset > performance.now()) { play(false); factory(); past.length = 0; pushAll(); save(); ui.reset = 0; say('AS IT CAME'); } else ui.reset = performance.now() + 3000; }, { hint: 'THROWS AWAY YOUR VOICES AND YOUR SONG' });
+  S.button('MIDI KEYBOARD', L, y + 80, bw, midi, { hint: 'THE BROWSER WILL ASK FIRST' });
+  S.button(ui.reset > performance.now() ? 'SURE? AGAIN' : 'START OVER', R, y + 80, bw, () => { if (ui.reset > performance.now()) { play(false); factory(); past.length = 0; pushAll(); save(); ui.reset = 0; say('AS IT CAME'); } else ui.reset = performance.now() + 3000; }, { hint: 'THROWS AWAY YOUR VOICES AND YOUR SONG' });
 }
 
 function harmPage() {
@@ -234,21 +266,22 @@ function landPage() {
 function cardPage() {
   const v = voices[sel], p = v.p, set = (k, x) => { p[k] = x; params(); }, col = [12, 222, 432], w = 184, row = i => 60 + i * 34;
   S.text(v.name, 12, 40, 4); S.text(p.mode === 'cycle' ? 'EACH SEGMENT IS ONE TURN OF THE WAVE' : 'PLAYED STRAIGHT THROUGH, LIKE A RECORDING', 12 + v.name.length * 6 + 12, 40, 2);
+  const knob = (l, t, x, y, w, v, set, o) => S.slider(l, t, x, y, w, v, set, { ...o, before: keep });
   const lg = (x, a, b) => a * (b / a) ** x, un = (x, a, b) => clamp(Math.log(Math.max(x, a) / a) / Math.log(b / a), 0, 1), t = x => x < 0.1 ? Math.round(x * 1000) + ' MS' : x.toFixed(2) + ' S';
   const k = cardClock((p.mode === 'cycle' ? CLOCK / 2 : p.base) * 2 ** (p.tune / 12)), fc = cutoff(k.oct, p.filter);
-  S.slider('ATTACK', t(p.attack), col[0], row(0), w, p.attack < 0.002 ? 0 : un(p.attack, 0.002, 3), x => set('attack', x ? lg(x, 0.002, 3) : 0));
-  S.slider('RELEASE', t(p.release), col[0], row(1), w, un(p.release, 0.01, 6), x => set('release', lg(x, 0.01, 6)));
-  S.slider('LEVEL', Math.floor(p.level * 255) + '', col[0], row(2), w, p.level, x => set('level', x), { hint: '8 BITS: 0 TO 255' });
-  S.slider('FILTER', fc >= 13999 ? '14 KHZ, OPEN' : Math.round(fc) + ' HZ', col[1], row(0), w, p.filter / 255, x => set('filter', Math.round(x * 255)), { step: 0.01, hint: 'AT MIDDLE C. IT CLIMBS WITH EACH OCTAVE YOU PLAY' });
-  S.slider('TUNE', (p.tune > 0 ? '+' : '') + p.tune.toFixed(1), col[1], row(1), w, (p.tune + 24) / 48, x => set('tune', Math.round((x * 48 - 24) * 2) / 2), { hint: 'IN SEMITONES' });
-  if (p.mode === 'cycle') S.slider('TIME TO CROSS IT', t(p.sweep), col[1], row(2), w, un(p.sweep, 0.05, 20), x => set('sweep', lg(x, 0.05, 20)), { hint: 'HOW LONG THE 128 SEGMENTS TAKE' });
-  else S.slider('SPEED', Math.round(p.base) + ' HZ', col[1], row(2), w, un(p.base, 4000, 33000), x => set('base', Math.round(lg(x, 4000, 33000))), { hint: 'BYTES A SECOND AT MIDDLE C' });
-  S.slider('VIBRATO', p.vibD ? Math.round(p.vibD) + ' CENTS' : 'OFF', col[2], row(0), w, p.vibD / 100, x => set('vibD', Math.round(x * 100)));
-  S.slider('VIBRATO SPEED', p.vibS.toFixed(1) + ' HZ', col[2], row(1), w, (p.vibS - 1) / 9, x => set('vibS', 1 + x * 9));
-  S.slider('LEFT - RIGHT', p.pan ? (p.pan < 0 ? 'L ' : 'R ') + Math.round(Math.abs(p.pan) * 100) : 'MIDDLE', col[2], row(2), w, (p.pan + 1) / 2, x => { x = x * 2 - 1; set('pan', Math.abs(x) < 0.06 ? 0 : x); });
+  knob('ATTACK', t(p.attack), col[0], row(0), w, p.attack < 0.002 ? 0 : un(p.attack, 0.002, 3), x => set('attack', x ? lg(x, 0.002, 3) : 0));
+  knob('RELEASE', t(p.release), col[0], row(1), w, un(p.release, 0.01, 6), x => set('release', lg(x, 0.01, 6)));
+  knob('LEVEL', Math.floor(p.level * 255) + '', col[0], row(2), w, p.level, x => set('level', x), { hint: '8 BITS: 0 TO 255' });
+  knob('FILTER', fc >= 13999 ? '14 KHZ, OPEN' : Math.round(fc) + ' HZ', col[1], row(0), w, p.filter / 255, x => set('filter', Math.round(x * 255)), { step: 0.01, hint: 'AT MIDDLE C. IT CLIMBS WITH EACH OCTAVE YOU PLAY' });
+  knob('TUNE', (p.tune > 0 ? '+' : '') + p.tune.toFixed(1), col[1], row(1), w, (p.tune + 24) / 48, x => set('tune', Math.round((x * 48 - 24) * 2) / 2), { hint: 'IN SEMITONES' });
+  if (p.mode === 'cycle') knob('TIME TO CROSS IT', t(p.sweep), col[1], row(2), w, un(p.sweep, 0.05, 20), x => set('sweep', lg(x, 0.05, 20)), { hint: 'HOW LONG THE 128 SEGMENTS TAKE' });
+  else knob('SPEED', Math.round(p.base) + ' HZ', col[1], row(2), w, un(p.base, 4000, 33000), x => set('base', Math.round(lg(x, 4000, 33000))), { hint: 'BYTES A SECOND AT MIDDLE C' });
+  knob('VIBRATO', p.vibD ? Math.round(p.vibD) + ' CENTS' : 'OFF', col[2], row(0), w, p.vibD / 100, x => set('vibD', Math.round(x * 100)));
+  knob('VIBRATO SPEED', p.vibS.toFixed(1) + ' HZ', col[2], row(1), w, (p.vibS - 1) / 9, x => set('vibS', 1 + x * 9));
+  knob('LEFT - RIGHT', p.pan ? (p.pan < 0 ? 'L ' : 'R ') + Math.round(Math.abs(p.pan) * 100) : 'MIDDLE', col[2], row(2), w, (p.pan + 1) / 2, x => { x = x * 2 - 1; set('pan', Math.abs(x) < 0.06 ? 0 : x); });
   S.button(p.mode === 'cycle' ? 'READ AS: CYCLES' : 'READ AS: RECORDING', col[0], 166, w, () => { keep(); set('mode', p.mode === 'cycle' ? 'sample' : 'cycle'); }, { hint: 'TWO WAYS TO READ THE SAME 16K' });
   S.button(p.loop ? 'LOOP: ON' : 'LOOP: OFF', col[1], 166, w, () => { keep(); set('loop', !p.loop); v.rev++; }, { on: p.loop });
-  S.slider('ROOM', Math.round(p.room * 100) + '', col[2], 162, w, p.room, x => set('room', x), { hint: 'A SMALL REVERB. THE OLD MACHINES HAD NONE' });
+  knob('ROOM', Math.round(p.room * 100) + '', col[2], 162, w, p.room, x => set('room', x), { hint: 'A SMALL REVERB. THE OLD MACHINES HAD NONE' });
   strip(v, 12, 196, 604, 48, p.loop ? 'DRAG TO CHOOSE THE PART THAT REPEATS' : 'TURN LOOP ON TO REPEAT A PART', (s, e) => { if (!p.loop) return; if (e.first) { keep(); ui.a = s; } if (e.moved) { p.from = Math.min(ui.a, s); p.to = Math.max(ui.a, s); params(); } });
   if (p.loop) { const a = Math.min(p.from, p.to), b = Math.max(p.from, p.to), x0 = 12 + a / 128 * 604, x1 = 12 + (b + 1) / 128 * 604; S.rect(x0, 192, x1 - x0, 2, 4); S.rect(x0, 246, x1 - x0, 2, 4); S.rect(x0, 192, 1, 56, 4); S.rect(x1 - 1, 192, 1, 56, 4); S.text(`${a + 1} TO ${b + 1}`, clamp((x0 + x1) / 2 - 27, 12, 560), 252, 3); }
   S.rect(12, 268, 616, 66, 1); S.rect(12, 301, 616, 1, 2);
@@ -292,8 +325,8 @@ function patternPage() {
   S.button('COPY', 240, y, 40, () => { ui.pclip = structuredClone(pat); say('PATTERN COPIED'); });
   S.button('PASTE', 284, y, 40, () => { keep('song'); song.pats[now] = structuredClone(ui.pclip); pushSong(); save(); }, { off: !ui.pclip });
   S.button('CLEAR', 328, y, 40, () => { keep('song'); song.pats[now] = emptyPattern(); pushSong(); save(); });
-  S.slider('TEMPO', song.bpm + '', 386, y - 2, 110, (song.bpm - 50) / 150, x => { song.bpm = Math.round(50 + x * 150); pushSong(); save(); }, { step: 1 / 150 });
-  S.slider('SWING', Math.round(song.swing * 200) + '%', 514, y - 2, 114, song.swing / 0.4, x => { song.swing = Math.round(x * 40) / 100; pushSong(); save(); });
+  S.slider('TEMPO', song.bpm + '', 386, y - 2, 110, (song.bpm - 50) / 150, x => { song.bpm = Math.round(50 + x * 150); pushSong(); save(); }, { step: 1 / 150, before: () => keep('song') });
+  S.slider('SWING', Math.round(song.swing * 200) + '%', 514, y - 2, 114, song.swing / 0.4, x => { song.swing = Math.round(x * 40) / 100; pushSong(); save(); }, { before: () => keep('song') });
   const c = 292; S.text('SONG', 12, c + 4, 3);
   song.chain.forEach((p, i) => { const on = live.playing && ui.whole ? live.pos === i : ui.chain === i; S.button('ABCDEFGH'[p], 64 + i * 21, c, 19, () => { if (ui.chain === i && !live.playing) { keep('song'); song.chain[i] = (p + 1) % 8; } ui.chain = i; song.pat = song.chain[i]; pushSong(); save(); if (live.playing && ui.whole) play(true); }, { on, hint: 'CLICK TO GO HERE. CLICK AGAIN FOR ANOTHER PATTERN' }); });
   S.button('+', 64, c + 20, 30, () => { keep('song'); song.chain.push(song.pat); ui.chain = song.chain.length - 1; pushSong(); save(); }, { off: song.chain.length >= 26, hint: 'ADD THIS PATTERN TO THE END' });
@@ -311,11 +344,12 @@ function keyboard() {
   const blacks = []; whites.forEach((n, i) => { if (isBlack(n + 1)) blacks.push([n + 1, x + i * w + 9]); });
   for (const [n, bx] of blacks) S.rect(bx, y, 9, 24, on.has(n) ? 5 : 0);
   S.zone(x, y, WHITES * w, h, e => {
-    if (!e.down) return lift('pen'); const b = e.y < y + 24 && blacks.find(([, bx]) => e.x >= bx && e.x < bx + 9), n = b ? b[0] : whites[clamp(Math.floor((e.x - x) / w), 0, WHITES - 1)];
-    if (held.get('pen') !== n) press('pen', n, clamp(0.45 + (e.y - y) / h * 0.6, 0.4, 1));
+    const key = 'pen' + e.id; if (!e.down) return lift(key);
+    const b = e.y < y + 24 && blacks.find(([, bx]) => e.x >= bx && e.x < bx + 9), n = b ? b[0] : whites[clamp(Math.floor((e.x - x) / w), 0, WHITES - 1)];
+    if (held.get(key) !== n) press(key, n, clamp(0.45 + (e.y - y) / h * 0.6, 0.4, 1));
   }, { drag: true, hint: 'OR THE KEYS A TO L. Z AND X CHANGE THE OCTAVE. LOWER DOWN IS LOUDER' });
 }
-function frame() {
+function draw() {
   S.begin();
   PAGES.forEach(([n], i) => S.button(`${i + 1} ${n}`, [4, 68, 150, 208, 266, 324][i], 4, [62, 80, 56, 56, 56, 70][i], () => { page = i; }, { on: i === page, h: 17 }));
   S.button('UNDO', 444, 4, 40, undo, { h: 17, off: !past.length }); S.button(live.playing ? 'STOP' : 'PLAY', 488, 4, 52, () => play(), { h: 17, on: live.playing, hot: true, hint: 'OR THE SPACE BAR' });
@@ -324,14 +358,17 @@ function frame() {
   S.rect(0, 341, W, 1, 2);
   live.cards.forEach((c, i) => { const x = 12 + i * 13; S.rect(x, 356, 11, 40, 1); const h = Math.round(c[2] * 40); S.rect(x, 396 - h, 11, h, 3); if (h > 1) S.rect(x, 396 - h, 11, 2, 5); S.text(i + 1, x + 3, 359, h > 32 ? 0 : 2); });
   const msg = ui.until > performance.now() ? ui.msg : S.hint || (ctx ? voices[sel].name : 'PRESS PLAY, OR A KEY FROM A TO L'); S.text(msg, 12, 345, ui.until > performance.now() ? 5 : 3);
-  keyboard(); S.end(); requestAnimationFrame(frame);
+  keyboard(); if (mic) micBox(); S.end();
 }
+S.refresh = draw;
+function frame() { draw(); requestAnimationFrame(frame); }
 
 // ---- keys
 const ROW = 'awsedftgyhujkolp';
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase(); if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); return undo(); }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (mic) { if (k === 'escape') endMic(); return; }
   if (k === ' ') { e.preventDefault(); if (!e.repeat) play(); } else if (k >= '1' && k <= '6') page = +k - 1;
   else if (k === 'z' || k === 'x') { ui.oct = clamp(ui.oct + (k === 'x' ? 1 : -1), -2, 2); say('OCTAVE ' + (4 + ui.oct)); }
   else if (k === 'arrowdown' || k === 'arrowup') { e.preventDefault(); pick((sel + (k === 'arrowdown' ? 1 : voices.length - 1)) % voices.length); }
@@ -345,7 +382,11 @@ async function midi() {
   try { const m = await navigator.requestMIDIAccess(), hook = () => { let n = 0; for (const i of m.inputs.values()) { n++; i.onmidimessage = ({ data: [st, a, b] }) => { const c = st & 0xf0; if (c === 0x90 && b) press('m' + a, a, b / 127); else if (c === 0x80 || c === 0x90) lift('m' + a); }; } return n; }; m.onstatechange = hook; const n = hook(); say(n ? `LISTENING TO ${n} MIDI INPUT${n > 1 ? 'S' : ''}` : 'NO KEYBOARD YET. PLUG ONE IN'); } catch { say('NO MIDI IN THIS BROWSER, OR IT WAS NOT ALLOWED'); }
 }
 // Whole-number scaling when there is room, so pixels stay square.
-const fit = () => { const box = S.cv.parentElement.parentElement, r = devicePixelRatio || 1, k = Math.min((innerWidth - 60) / W, (innerHeight - 96) / H), q = Math.floor(k * r) / r, z = q >= 1 && q / k > 0.72 ? q : Math.max(0.5, k); S.cv.style.width = W * z + 'px'; S.cv.style.height = H * z + 'px'; };
+const fit = () => {
+  const small = innerWidth < 760 || innerHeight < 500; document.body.classList.toggle('small', small);
+  const r = devicePixelRatio || 1, k = Math.min((innerWidth - (small ? 0 : 60)) / W, (innerHeight - (small ? 0 : 96)) / H), q = Math.floor(k * r) / r, z = !small && q >= 1 && q / k > 0.72 ? q : k;
+  S.cv.style.width = W * z + 'px'; S.cv.style.height = H * z + 'px';
+};
 addEventListener('resize', fit); fit();
 if (/^#[1-6]$/.test(location.hash)) page = +location.hash[1] - 1;
 requestAnimationFrame(frame);

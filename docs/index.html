@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>16K of Air</title>
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="A study of early-eighties sampling in the browser. Draw a sound in 16,384 bytes and play it on eight voice cards.">
 <link rel="icon" href="favicon.svg">
 <style>
@@ -14,6 +14,12 @@ main { background: #d9d3c4; border-radius: 10px; padding: 18px 18px 0; box-shado
 canvas { display: block; image-rendering: pixelated; cursor: none; touch-action: none; }
 #glass::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(120% 110% at 50% 45%, #0000 62%, #0005), linear-gradient(168deg, #ffffff0d, #fff0 34%); }
 footer { display: flex; justify-content: space-between; align-items: center; height: 40px; padding: 4px 4px 0; }
+#turn { display: none; }
+.small { background: #0d1114; }
+.small main { padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.small #glass { border-radius: 0; box-shadow: none; }
+.small footer { display: none; }
+@media (orientation: portrait) { .small #turn { display: block; color: #d9d3c4; font-size: 16px; text-align: center; padding: 20px; margin: 0; } }
 b { font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
 </style>
 </head>
@@ -21,8 +27,9 @@ b { font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
 <main>
 <div id="glass"><canvas id="screen" tabindex="0" aria-label="16K of Air: a sampler drawn on one screen. Keys 1 to 6 change the page, A to L play notes, space starts the song."></canvas></div>
 <footer><b>16K of Air</b><span>Eight voice cards, 8 bits</span></footer>
+<p id="turn">Turn the phone on its side for bigger keys.</p>
 </main>
-<input id="file" type="file" multiple hidden accept="audio/*,.vc,.vcd,.VC,.VCD">
+<input id="file" type="file" multiple hidden accept="audio/*,.vc,.vcd,.VC,.VCD,.16k">
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

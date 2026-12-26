@@ -4,17 +4,19 @@ A study of early-eighties sampling, in the browser. One sound is 16,384 bytes: 1
 
 ![A voice drawn as land: 128 slices, one behind the other](docs/img/land.png)
 
+**Play it: <https://saulofilho.github.io/16k-of-air/>**
+
 ## Run it
 
 ```
 python3 -m http.server 9563 --directory docs
 ```
 
-Then open <http://localhost:9563>. There is no build step. `npm test` checks the sound without a browser.
+Then open <http://localhost:9563>. There is no build step. `npm test` checks the sound without a browser. `node tools/browser.mjs` checks the page in Chrome, and `swift tools/webkit.swift` in Safari's engine (macOS).
 
 ## The six pages
 
-1. **Voices.** Twelve sounds to start from, and the eight cards. Drop a WAV, MP3, `.VC` or `.VCD` file anywhere to open it.
+1. **Voices.** Twelve sounds to start from, and the eight cards. Record with the microphone: it waits for a sound, and stops by itself. Or drop a WAV, MP3, `.VC` or `.VCD` file anywhere to open it.
 2. **Harmonics.** Draw how loud each of the 32 harmonics is from start to end.
 3. **Wave.** Draw the bytes of one segment, or of all of them. Mark a segment, go to another, and merge turns one into the other.
 4. **Land.** The whole sound as a landscape. The orange line is the segment being read. Drag to tilt.
@@ -34,7 +36,9 @@ Then open <http://localhost:9563>. There is no build step. `npm test` checks the
 | Left, right | another segment |
 | Cmd or Ctrl Z | undo |
 
-Your work is kept in this browser only.
+Your work is kept in this browser only. **Save project** puts every voice and the song in one `.16k` file. Drop it back to open it.
+
+On a phone, turn it on its side. The keys take more than one finger.
 
 ## How the sound works
 
