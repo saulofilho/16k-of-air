@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>16K of Air</title>
+<meta name="viewport" content="width=device-width">
+<meta name="description" content="A study of early-eighties sampling in the browser. Draw a sound in 16,384 bytes and play it on eight voice cards.">
+<link rel="icon" href="favicon.svg">
+<style>
+html, body { height: 100%; margin: 0; }
+body { background: #6d7f80; color: #14191b; display: grid; place-items: center; overflow: hidden; font: 13px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+main { background: #d9d3c4; border-radius: 10px; padding: 18px 18px 0; box-shadow: inset 0 2px 0 #f0ebdf, inset 0 -4px 0 #b3ac9b, 0 18px 0 -8px #55666722, 0 26px 40px #2b383a66; }
+#glass { position: relative; border-radius: 9px; overflow: hidden; background: #0d1114; box-shadow: 0 0 0 6px #2b3033, 0 0 0 7px #8f897a; }
+canvas { display: block; image-rendering: pixelated; cursor: none; touch-action: none; }
+#glass::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(120% 110% at 50% 45%, #0000 62%, #0005), linear-gradient(168deg, #ffffff0d, #fff0 34%); }
+footer { display: flex; justify-content: space-between; align-items: center; height: 40px; padding: 4px 4px 0; }
+b { font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
+</style>
+</head>
+<body>
+<main>
+<div id="glass"><canvas id="screen" tabindex="0" aria-label="16K of Air: a sampler drawn on one screen. Keys 1 to 6 change the page, A to L play notes, space starts the song."></canvas></div>
+<footer><b>16K of Air</b><span>Eight voice cards, 8 bits</span></footer>
+</main>
+<input id="file" type="file" multiple hidden accept="audio/*,.vc,.vcd,.VC,.VCD">
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
